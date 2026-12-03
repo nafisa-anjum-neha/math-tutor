@@ -62,7 +62,7 @@ export default function Uploader({
             ? 'Processing photos…'
             : full
               ? 'Session full — 200/200 photos'
-              : 'Drag & drop photos of math problems here'}
+              : 'Drag & drop photos of math or engineering problems here'}
         </p>
         <p className="dropzone-sub">
           Handwritten or printed · JPG, PNG, WEBP · up to {MAX_IMAGES} photos per session

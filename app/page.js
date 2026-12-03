@@ -325,13 +325,13 @@ export default function Home() {
 
       <section className="hero">
         <h1>
-          Snap your math problems.
+          Snap any math or engineering problem.
           <br />
           <span className="gradient-text">Get answers — spoken out loud.</span>
         </h1>
         <p className="hero-sub">
-          Upload up to {MAX_IMAGES} photos of any math problem. MathMate solves every one step by step,
-          then reads the explanation to you like a personal tutor.
+          Upload up to {MAX_IMAGES} photos of any problem — algebra or circuits, calculus or mechanics.
+          MathMate solves every one step by step, then reads the explanation to you like a personal tutor.
         </p>
         <div className="feature-row">
           <div className="feature">

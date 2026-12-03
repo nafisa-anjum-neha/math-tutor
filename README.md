@@ -1,12 +1,14 @@
-# MathMate — AI Math Tutor with Voice Explanations
+# MathMate — AI Math & Engineering Tutor with Voice Explanations
 
-Upload up to **200 photos** of math problems (handwritten or printed). MathMate solves every photo
-step by step and **reads the explanation aloud** using your browser's built-in voice — like a
+Upload up to **200 photos** of problems (handwritten or printed) — math or engineering: algebra,
+calculus, circuits, mechanics, thermodynamics, fluids, structures, and more. MathMate solves every
+photo step by step and **reads the explanation aloud** using your browser's built-in voice — like a
 personal tutor sitting next to you.
 
 ## Features
 
 - 📸 **Batch uploads** — drag & drop up to 200 photos per session (auto-compressed before upload)
+- ⚙️ **Engineering-ready** — circuits (Ohm/KVL), mechanics (F=ma, moments), structures, thermo, fluids — with units and named formulas
 - 🧮 **Step-by-step solutions** — every step shown, final answer highlighted, multiple problems per photo supported
 - 🔊 **Voice explanations** — play/pause/stop per photo, "Play all" queue, adjustable voice & speed
 - ⚡ **Parallel solving** — 3 photos processed at once with live progress, stop/retry anytime
