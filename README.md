@@ -2,44 +2,62 @@
 
 Upload up to **200 photos** of problems (handwritten or printed) — math or engineering: algebra,
 calculus, circuits, mechanics, thermodynamics, fluids, structures, and more. MathMate solves every
-photo step by step and **reads the explanation aloud** using your browser's built-in voice — like a
-personal tutor sitting next to you.
+photo step by step, **reads the explanation aloud**, and lets you **ask follow-up questions** — like
+a personal tutor sitting next to you.
+
+**Works out of the box — no API key, no sign-up, nothing for students to configure.**
 
 ## Features
 
 - 📸 **Batch uploads** — drag & drop up to 200 photos per session (auto-compressed before upload)
-- ⚙️ **Engineering-ready** — circuits (Ohm/KVL), mechanics (F=ma, moments), structures, thermo, fluids — with units and named formulas
 - 🧮 **Step-by-step solutions** — every step shown, final answer highlighted, multiple problems per photo supported
+- ⚙️ **Engineering-ready** — circuits (Ohm/KVL), mechanics (F=ma, moments), structures, thermo, fluids — with units and named formulas
 - 🔊 **Voice explanations** — play/pause/stop per photo, "Play all" queue, adjustable voice & speed
+- 💬 **Ask the tutor** — follow-up chat on every solution ("why did we subtract 7?", "give me a similar example"), with read-aloud replies; also available when a photo can't be solved
 - ⚡ **Parallel solving** — 3 photos processed at once with live progress, stop/retry anytime
-- 🔑 **Your key, your call** — server key via `.env.local`, or paste a key in Settings (session-only)
+- 🔇 **Zero-config for students** — no API banners, no keys, no settings needed to use the app
 
 ## Setup
 
-1. **Install dependencies** (already done if you cloned with `node_modules`):
+```bash
+npm install
+npm run dev
+```
 
-   ```bash
-   npm install
-   ```
+Open http://localhost:3000 — that's it. Solving works immediately (see "How it works").
 
-2. **Add your OpenAI API key** — edit `.env.local`:
+**Optional:** add an OpenAI key to `.env.local` for higher quality:
 
-   ```
-   OPENAI_API_KEY=sk-your-key-here
-   ```
+```
+OPENAI_API_KEY=sk-your-key-here
+```
 
-   Get a key at https://platform.openai.com/api-keys
+A key unlocks **handwriting and diagram** solving (the keyless tier reads printed text via Windows
+OCR), removes free-tier rate limits, and speeds up batches. Get one at
+https://platform.openai.com/api-keys — or paste it in the app's ⚙ Settings (session only).
 
-   *(Alternative: skip this and paste the key in the app's Settings panel — it stays in your
-   browser's session storage only.)*
+## How it works
 
-3. **Run it:**
+Each photo goes through the best available backend, automatically:
 
-   ```bash
-   npm run dev
-   ```
+1. **Dry-run mode** (Settings toggle) — returns a labeled sample solution instantly; used for testing the UI/voice flow.
+2. **OpenAI vision** (when a key is configured) — reads handwriting, diagrams, and printed text directly from the photo. Best quality.
+3. **Keyless tier** (default, zero config) — Windows' built-in OCR reads the printed text from the photo, then a free AI relay solves it and writes the spoken explanation.
 
-   Open http://localhost:3000
+Failures are honest: unreadable photos and service outages show a clear message with a **Retry**
+button — never a fake answer.
+
+**Conversation:** every solved card (and every failed card) has **💬 Ask the tutor** — the reply is
+generated with the full solution (or extracted photo text) as context, and can be read aloud.
+
+**Voice:** all explanations are read by your browser's own Web Speech API — free, offline, private.
+
+## Configuration
+
+| Env var          | Default       | Purpose                                   |
+| ---------------- | ------------- | ----------------------------------------- |
+| `OPENAI_API_KEY` | — (optional)  | Unlocks vision solving + higher rate limits |
+| `OPENAI_MODEL`   | `gpt-4o-mini` | Model when a key is set (changeable in UI)|
 
 ## Production build
 
@@ -48,24 +66,14 @@ npm run build
 npm start
 ```
 
-## How it works
+## Limits & notes
 
-1. Photos are compressed in the browser (max 1280px JPEG) — fast uploads, lower token cost.
-2. Each photo is sent to `POST /api/solve`, which calls OpenAI's vision model with a tutor persona
-   and returns structured JSON: problems → steps → final answer → spoken explanation script.
-3. Results stream back with live progress; failures show per-photo Retry buttons.
-4. The spoken script is read by the **Web Speech API** (`speechSynthesis`) — free, offline, private.
-
-## Configuration
-
-| Env var          | Default       | Purpose                          |
-| ---------------- | ------------- | -------------------------------- |
-| `OPENAI_API_KEY` | —             | Your OpenAI API key              |
-| `OPENAI_MODEL`   | `gpt-4o-mini` | Default model (changeable in UI)|
-
-## Notes
-
-- Photos are **never stored** on a server; each is sent directly to OpenAI for solving and discarded.
-- 200 photos ≈ 200 API calls. With `gpt-4o-mini` that's roughly a few cents total — keep an eye on
-  your usage at https://platform.openai.com/usage
+- **Keyless tier rate limit:** the free AI relay allows **1 request every 45 seconds per IP**.
+  The app honors this automatically (it waits out the cooldown), but a 200-photo batch without a key
+  will be slow — add a key for real batches. Photos solve fine one-at-a-time keyless.
+- **Handwriting & diagrams** need the vision tier (a key). The keyless OCR tier reads printed text.
+- Photos are **never stored** on a server; each is sent for solving and discarded. OCR runs locally
+  on your machine.
+- With a key: 200 photos ≈ 200 API calls, a few cents total on `gpt-4o-mini` — see
+  https://platform.openai.com/usage
 - HEIC photos (iPhone) depend on browser decode support — if one fails, export it as JPG/PNG.

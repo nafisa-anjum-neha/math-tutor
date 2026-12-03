@@ -1,42 +1,26 @@
 import { NextResponse } from 'next/server';
+import {
+  OPENAI_URL,
+  POLLINATIONS_URL,
+  DEFAULT_MODEL,
+  KEYLESS_MODEL,
+  SYSTEM_PROMPT,
+  parseModelJson,
+  normalizeResult,
+  requestCompletion,
+  sleep,
+  tutorUnavailableMessage,
+} from '@/lib/ai';
+import { runOcr } from '@/lib/ocr';
 
 export const runtime = 'nodejs';
 export const maxDuration = 120;
 
-const DEFAULT_MODEL = process.env.OPENAI_MODEL || 'gpt-4o-mini';
 const DATA_URL_RE = /^data:image\/(jpeg|png|webp|gif);base64,[A-Za-z0-9+/=\s]+$/;
 const MAX_DATA_URL_LENGTH = 8_000_000; // ~6 MB of image data
 
-const SYSTEM_PROMPT = `You are MathMate, an expert and encouraging math and engineering tutor for students of all levels.
-
-You receive photos of problems (handwritten or printed worksheets, exam questions, textbook pages, or diagrams). Identify EVERY distinct math or engineering problem in the photo and solve each one completely and correctly.
-
-Respond with ONLY a JSON object in exactly this shape:
-{
-  "subject": "<short category, e.g. Arithmetic, Algebra, Geometry, Calculus, Statistics, Circuit Analysis, Mechanics, Structural Analysis, Thermodynamics, Fluid Mechanics, Chemical Engineering, Control Systems>",
-  "problems": [
-    {
-      "problem": "<the problem restated clearly in plain text>",
-      "steps": [
-        { "title": "<short step name>", "detail": "<what to do and why, with the math written out in plain text>" }
-      ],
-      "finalAnswer": "<the final answer, clearly and concisely stated>"
-    }
-  ],
-  "explanation": "<a spoken script, see rules>"
-}
-
-Rules:
-- "explanation" is read ALOUD by text-to-speech as ONE continuous spoken message that covers all problems in the image. Write it exactly as you would say it to a student: warm, natural, encouraging. Briefly restate the problem, walk through the key steps conversationally, point out the one mistake students usually make here, and finish by stating the final answer clearly. About 4-8 sentences per problem.
-- In "explanation", speak math out loud in words: say "two x plus five equals thirteen", "the square root of sixteen", "x squared", "five amps times two ohms". Never use LaTeX, markdown, bullet characters, asterisks, carets, or emoji.
-- Outside of "explanation", write steps and answers in plain text notation: use * for multiply, / for divide, ^ for powers, sqrt(x) for square roots, and Unicode symbols where helpful. No LaTeX or markdown.
-- Engineering problems: state assumptions and sign conventions explicitly as a step, use correct units throughout (SI unless the problem states otherwise), name the governing law or formula (e.g. Ohm's law V = I*R, Newton's second law F = m*a, bending stress sigma = M*y/I, ideal gas PV = nRT), carry units through every step, and give the final answer with units. If a diagram is too blurry to read, say so in the explanation instead of guessing.
-- Solve up to 5 distinct problems, in reading order. Show genuine reasoning in the steps; do not skip work.
-- If the photo contains no math or engineering problem at all, return subject "Not a problem", problems: [], notMath: true, and write "explanation" telling the student what kind of photo to upload instead.
-- Be mathematically and physically rigorous: double-check arithmetic, unit consistency, and signs before answering.`;
-
 // Worked sample returned by dry-run mode so the full flow (progress → solution
-// → voice) can be tested without an API key. Clearly flagged as simulated.
+// → voice) can be tested without any backend. Clearly flagged as simulated.
 const SAMPLE_RESULT = {
   simulated: true,
   subject: 'Algebra',
@@ -72,127 +56,27 @@ function json(body, status = 200) {
   return NextResponse.json(body, { status });
 }
 
-/** Extract a JSON object from model output, tolerating extra prose or code fences. */
-function parseModelJson(text) {
-  if (!text || typeof text !== 'string') return null;
-  const trimmed = text.trim();
-  const candidates = [trimmed];
-  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/);
-  if (fenced) candidates.push(fenced[1].trim());
-  const start = trimmed.indexOf('{');
-  const end = trimmed.lastIndexOf('}');
-  if (start !== -1 && end > start) candidates.push(trimmed.slice(start, end + 1));
-
-  for (const candidate of candidates) {
-    try {
-      const parsed = JSON.parse(candidate);
-      if (parsed && typeof parsed === 'object') return parsed;
-    } catch {
-      // try next candidate
-    }
-  }
-  return null;
+function visionMessages(dataUrl) {
+  return [
+    { role: 'system', content: SYSTEM_PROMPT },
+    {
+      role: 'user',
+      content: [
+        { type: 'text', text: 'Solve every math or engineering problem in this photo.' },
+        { type: 'image_url', image_url: { url: dataUrl } },
+      ],
+    },
+  ];
 }
 
-/** Normalize whatever the model returned into our expected result shape. */
-function normalizeResult(raw) {
-  const problems = Array.isArray(raw?.problems)
-    ? raw.problems
-        .filter((p) => p && typeof p === 'object')
-        .map((p) => ({
-          problem: String(p.problem ?? '').trim(),
-          steps: Array.isArray(p.steps)
-            ? p.steps
-                .filter((s) => s && typeof s === 'object')
-                .map((s) => ({
-                  title: String(s.title ?? '').trim(),
-                  detail: String(s.detail ?? '').trim(),
-                }))
-            : [],
-          finalAnswer: String(p.finalAnswer ?? p.final_answer ?? '').trim(),
-        }))
-    : [];
-
-  let explanation = String(raw?.explanation ?? '').trim();
-  if (!explanation && problems.length) {
-    // Fallback: build a spoken script from the steps so voice playback always works.
-    explanation = problems
-      .map((p) => {
-        const stepText = p.steps.map((s) => `${s.title}: ${s.detail}`).join(' ');
-        return `${p.problem} ${stepText} The final answer is ${p.finalAnswer}.`;
-      })
-      .join(' ');
-  }
-
-  return {
-    subject: String(raw?.subject ?? 'Math').trim() || 'Math',
-    problems,
-    explanation,
-    notMath: Boolean(raw?.notMath),
-  };
-}
-
-async function callOpenAI({ dataUrl, apiKey, model, attempt = 0 }) {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 90_000);
-
-  try {
-    const response = await fetch('https://api.openai.com/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
-      },
-      signal: controller.signal,
-      body: JSON.stringify({
-        model,
-        temperature: 0.2,
-        response_format: { type: 'json_object' },
-        messages: [
-          { role: 'system', content: SYSTEM_PROMPT },
-          {
-            role: 'user',
-            content: [
-              { type: 'text', text: 'Solve every math or engineering problem in this photo.' },
-              { type: 'image_url', image_url: { url: dataUrl } },
-            ],
-          },
-        ],
-      }),
-    });
-
-    if (!response.ok) {
-      let detail = '';
-      try {
-        const errBody = await response.json();
-        detail = errBody?.error?.message || '';
-      } catch {
-        // ignore body parse failures
-      }
-
-      // Retry transient failures (rate limits / server errors)
-      if ((response.status === 429 || response.status >= 500) && attempt < 2) {
-        await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
-        return callOpenAI({ dataUrl, apiKey, model, attempt: attempt + 1 });
-      }
-
-      const error = new Error(detail);
-      error.status = response.status;
-      throw error;
-    }
-
-    const body = await response.json();
-    const text = body?.choices?.[0]?.message?.content;
-    const raw = parseModelJson(text);
-    if (!raw) {
-      const error = new Error('The model returned an unreadable response.');
-      error.status = 502;
-      throw error;
-    }
-    return normalizeResult(raw);
-  } finally {
-    clearTimeout(timeout);
-  }
+function ocrMessages(text) {
+  return [
+    { role: 'system', content: SYSTEM_PROMPT },
+    {
+      role: 'user',
+      content: `Text extracted from a student's photo:\n"""\n${text}\n"""\nSolve every math or engineering problem found in that text.`,
+    },
+  ];
 }
 
 export async function GET() {
@@ -207,15 +91,11 @@ export async function POST(request) {
     return json({ error: 'bad_request', message: 'Invalid JSON body.' }, 400);
   }
 
-  const apiKey = typeof body.apiKey === 'string' && body.apiKey.trim()
-    ? body.apiKey.trim()
-    : process.env.OPENAI_API_KEY;
+  const apiKey =
+    typeof body.apiKey === 'string' && body.apiKey.trim() ? body.apiKey.trim() : process.env.OPENAI_API_KEY;
   const model =
-    typeof body.model === 'string' && body.model.trim()
-      ? body.model.trim()
-      : DEFAULT_MODEL;
+    typeof body.model === 'string' && body.model.trim() ? body.model.trim() : DEFAULT_MODEL;
   const dataUrl = typeof body.dataUrl === 'string' ? body.dataUrl : '';
-
   const dryRun = body.dryRun === true;
 
   if (!DATA_URL_RE.test(dataUrl) || dataUrl.length > MAX_DATA_URL_LENGTH) {
@@ -225,48 +105,104 @@ export async function POST(request) {
     );
   }
 
-  // Dry-run mode: skip OpenAI entirely and return a worked sample solution
-  // after a realistic delay, so the whole UX can be tested without a key.
+  // Dry-run mode: skip all backends and return a worked sample after a
+  // realistic delay, so the whole UX can be tested with nothing configured.
   if (dryRun) {
-    await new Promise((r) => setTimeout(r, 900 + Math.random() * 900));
+    await sleep(900 + Math.random() * 900);
     return json({ result: SAMPLE_RESULT, simulated: true });
   }
 
-  if (!apiKey) {
+  // Tier 1 — OpenAI vision: best quality, handles handwriting and diagrams.
+  if (apiKey) {
+    try {
+      const content = await requestCompletion({
+        url: OPENAI_URL,
+        headers: { Authorization: `Bearer ${apiKey}` },
+        model,
+        messages: visionMessages(dataUrl),
+        jsonMode: true,
+      });
+      const raw = parseModelJson(content);
+      if (!raw) {
+        const error = new Error('The model returned an unreadable response.');
+        error.status = 502;
+        throw error;
+      }
+      return json({ result: normalizeResult(raw) });
+    } catch (err) {
+      const status = err.status;
+      if (status === 401 || status === 403) {
+        return json(
+          { error: 'bad_key', message: 'The AI key was rejected. Check that it is correct and has credit.' },
+          401
+        );
+      }
+      if (status === 429) {
+        return json(
+          { error: 'rate_limited', message: 'Hit the AI rate limit. Wait a few seconds and press Retry.' },
+          429
+        );
+      }
+      if (err.name === 'AbortError') {
+        return json({ error: 'timeout', message: 'The solve took too long. Try again.' }, 504);
+      }
+      console.error('[solve] openai error:', err);
+      return json(
+        { error: 'upstream_error', message: err.message || 'Something went wrong while solving. Try again.' },
+        status && status >= 400 && status < 600 ? status : 502
+      );
+    }
+  }
+
+  // Tier 2 — keyless: Windows OCR to read the photo, then a free AI text
+  // relay to solve it. Works with zero configuration (printed text only).
+  let ocrText = '';
+  try {
+    ocrText = await runOcr(dataUrl);
+  } catch (err) {
+    console.error('[solve] ocr failed:', err.message);
+  }
+  ocrText = String(ocrText || '').trim();
+
+  if (ocrText.replace(/\s/g, '').length < 5) {
     return json(
       {
-        error: 'missing_key',
+        error: 'unreadable',
         message:
-          'No API key configured. Add OPENAI_API_KEY=... to .env.local and restart the server, or paste a key in Settings — or switch on dry-run mode in Settings.',
+          "We couldn't read this photo — it may be handwriting, a diagram, or too blurry. Try a clearer photo of printed text.",
       },
-      401
+      422
     );
   }
 
   try {
-    const result = await callOpenAI({ dataUrl, apiKey, model });
+    const content = await requestCompletion({
+      url: POLLINATIONS_URL,
+      model: KEYLESS_MODEL,
+      messages: ocrMessages(ocrText),
+    });
+    const raw = parseModelJson(content);
+    const result = raw ? normalizeResult(raw) : null;
+    if (!result || (!result.problems.length && !result.explanation)) {
+      return json(
+        {
+          error: 'ai_unavailable',
+          message: 'The tutor is briefly unavailable — please press Retry in a few seconds.',
+          ocrText,
+        },
+        503
+      );
+    }
     return json({ result });
   } catch (err) {
-    const status = err.status;
-    if (status === 401 || status === 403) {
-      return json(
-        { error: 'bad_key', message: 'OpenAI rejected the API key. Check that it is correct and has credit.' },
-        401
-      );
-    }
-    if (status === 429) {
-      return json(
-        { error: 'rate_limited', message: 'Hit OpenAI rate limit. Wait a few seconds and press Retry.' },
-        429
-      );
-    }
-    if (err.name === 'AbortError') {
-      return json({ error: 'timeout', message: 'The solve took too long. Try again.' }, 504);
-    }
-    console.error('[solve] error:', err);
+    console.error('[solve] keyless ai failed:', err);
     return json(
-      { error: 'upstream_error', message: err.message || 'Something went wrong while solving. Try again.' },
-      status && status >= 400 && status < 600 ? status : 502
+      {
+        error: 'ai_unavailable',
+        message: tutorUnavailableMessage(err),
+        ocrText,
+      },
+      503
     );
   }
 }

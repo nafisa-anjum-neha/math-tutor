@@ -240,7 +240,7 @@ export default function Home() {
           errors += 1;
           setResults((prev) => ({
             ...prev,
-            [img.id]: { status: 'error', error: err.message },
+            [img.id]: { status: 'error', error: err.message, ocrText: err.ocrText || '' },
           }));
           setProgress((p) => ({ ...p, done: p.done + 1, errors }));
         }
@@ -284,7 +284,10 @@ export default function Home() {
       }
     } catch (err) {
       if (err.name === 'AbortError') return;
-      setResults((prev) => ({ ...prev, [img.id]: { status: 'error', error: err.message } }));
+      setResults((prev) => ({
+        ...prev,
+        [img.id]: { status: 'error', error: err.message, ocrText: err.ocrText || '' },
+      }));
     }
   };
 
@@ -353,6 +356,13 @@ export default function Home() {
             <div>
               <strong>Voice explanations</strong>
               <p>Press play — hear it explained aloud</p>
+            </div>
+          </div>
+          <div className="feature">
+            <span aria-hidden>💬</span>
+            <div>
+              <strong>Ask follow-ups</strong>
+              <p>Confused? Chat with your tutor</p>
             </div>
           </div>
         </div>
@@ -535,6 +545,8 @@ export default function Home() {
                   voice={voices.find((v) => v.voiceURI === settings.voiceURI) || null}
                   rate={settings.rate}
                   disabled={solving}
+                  apiKey={settings.apiKey.trim()}
+                  model={settings.model}
                 />
               ))}
             </div>
